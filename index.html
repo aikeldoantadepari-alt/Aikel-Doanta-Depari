@@ -1,0 +1,669 @@
+```{r}
+# =========================================================
+# DASHBOARD FORECAST HARGA EMAS BERBASIS ARIMA
+# MODEL MENYESUAIKAN HASIL ANALISIS
+# =========================================================
+
+# =========================================================
+# 1. LIBRARY
+# =========================================================
+library(shiny)
+library(shinydashboard)
+library(shinyWidgets)
+library(shinycssloaders)
+library(plotly)
+library(ggplot2)
+library(dplyr)
+library(forecast)
+library(tseries)
+library(readr)
+library(lubridate)
+library(DT)
+library(scales)
+
+# =========================================================
+# 2. IMPORT DATA
+# =========================================================
+data_emas <- read.csv(
+  "D:/TA AIKEL/Data Emas sampai 18 mei.csv",
+  sep = ";",
+  header = TRUE,
+  stringsAsFactors = FALSE
+)
+
+# =========================================================
+# 3. MEMBERSIHKAN DATA
+# =========================================================
+
+data_emas <- data.frame(
+  Tanggal = data_emas[,1],
+  Harga   = data_emas[,2]
+)
+
+# -------------------------
+# FORMAT TANGGAL
+# -------------------------
+data_emas$Tanggal <- dmy(data_emas$Tanggal)
+
+# -------------------------
+# FORMAT HARGA
+# -------------------------
+data_emas$Harga <- gsub("\\.", "", data_emas$Harga)
+data_emas$Harga <- gsub(",", ".", data_emas$Harga)
+data_emas$Harga <- gsub("[^0-9]", "", data_emas$Harga)
+
+data_emas$Harga <- as.numeric(data_emas$Harga)
+
+# HAPUS NA
+data_emas <- na.omit(data_emas)
+
+# =========================================================
+# 4. TIME SERIES
+# =========================================================
+ts_emas <- ts(
+  data_emas$Harga,
+  frequency = 365
+)
+
+# =========================================================
+# 5. UJI STASIONERITAS
+# =========================================================
+adf_awal <- adf.test(ts_emas)
+
+# DIFFERENCING JIKA BELUM STASIONER
+if(adf_awal$p.value > 0.05){
+
+  ts_stationer <- diff(ts_emas)
+
+  d_value <- 1
+
+} else {
+
+  ts_stationer <- ts_emas
+
+  d_value <- 0
+}
+
+# =========================================================
+# 6. PEMILIHAN MODEL ARIMA TERBAIK
+# =========================================================
+
+fit_auto <- auto.arima(
+  ts_emas,
+  seasonal = FALSE,
+  stepwise = FALSE,
+  approximation = FALSE,
+  trace = TRUE,
+  allowdrift = TRUE
+)
+
+# =========================================================
+# 7. MODEL FINAL
+# =========================================================
+# MODEL MENYESUAIKAN HASIL AUTO.ARIMA
+
+model_final <- Arima(
+  ts_emas,
+  order = c(
+    fit_auto$arma[1],
+    fit_auto$arma[6],
+    fit_auto$arma[2]
+  ),
+  include.drift = TRUE,
+  method = "ML"
+)
+
+# =========================================================
+# 8. FORECAST
+# =========================================================
+forecast_emas <- forecast(
+  model_final,
+  h = 30
+)
+
+# =========================================================
+# 9. EVALUASI MODEL
+# =========================================================
+residual_model <- residuals(model_final)
+
+MAE <- mean(
+  abs(residual_model),
+  na.rm = TRUE
+)
+
+RMSE <- sqrt(
+  mean(
+    residual_model^2,
+    na.rm = TRUE
+  )
+)
+
+actual <- as.numeric(ts_emas)
+
+predicted <- as.numeric(
+  fitted(model_final)
+)
+
+MAPE <- mean(
+  abs(
+    (actual - predicted) / actual
+  ),
+  na.rm = TRUE
+) * 100
+
+# =========================================================
+# 10. FORMAT RUPIAH
+# =========================================================
+rupiah <- function(x){
+
+  paste0(
+    "Rp ",
+    format(
+      round(x,0),
+      big.mark = ".",
+      decimal.mark = ","
+    )
+  )
+}
+
+# =========================================================
+# 11. DATA FORECAST
+# =========================================================
+tanggal_forecast <- seq(
+  max(data_emas$Tanggal) + 1,
+  by = "day",
+  length.out = 30
+)
+
+df_forecast <- data.frame(
+
+  Tanggal = tanggal_forecast,
+
+  Forecast = as.numeric(
+    forecast_emas$mean
+  ),
+
+  Lower95 = as.numeric(
+    forecast_emas$lower[,2]
+  ),
+
+  Upper95 = as.numeric(
+    forecast_emas$upper[,2]
+  )
+)
+
+# =========================================================
+# 12. UI
+# =========================================================
+ui <- dashboardPage(
+
+  skin = "black",
+
+  dashboardHeader(
+
+    title = tagList(
+      icon("coins"),
+      "Dashboard Forecast Harga Emas"
+    )
+  ),
+
+  dashboardSidebar(
+
+    width = 260,
+
+    sidebarMenu(
+
+      menuItem(
+        "Dashboard",
+        tabName = "dashboard",
+        icon = icon("chart-line")
+      ),
+
+      menuItem(
+        "Forecast",
+        tabName = "forecast",
+        icon = icon("chart-area")
+      ),
+
+      menuItem(
+        "Analisis ARIMA",
+        tabName = "arima",
+        icon = icon("brain")
+      ),
+
+      menuItem(
+        "Dataset",
+        tabName = "data",
+        icon = icon("table")
+      )
+    )
+  ),
+
+  dashboardBody(
+
+    tags$head(
+
+      tags$style(HTML("
+
+      .content-wrapper, .right-side {
+        background-color: #f4f6f9;
+      }
+
+      .small-box {
+        border-radius: 20px;
+      }
+
+      .box {
+        border-radius: 20px;
+      }
+
+      h2,h3 {
+        font-weight: bold;
+      }
+
+      "))
+    ),
+
+    tabItems(
+
+      # =====================================================
+      # DASHBOARD
+      # =====================================================
+      tabItem(
+        tabName = "dashboard",
+
+        fluidRow(
+
+          valueBoxOutput("avg", width = 3),
+          valueBoxOutput("max", width = 3),
+          valueBoxOutput("min", width = 3),
+          valueBoxOutput("vol", width = 3)
+        ),
+
+        fluidRow(
+
+          box(
+            width = 12,
+            title = "Trend Harga Emas",
+            status = "warning",
+            solidHeader = TRUE,
+
+            withSpinner(
+              plotlyOutput(
+                "trendPlot",
+                height = 450
+              )
+            )
+          )
+        )
+      ),
+
+      # =====================================================
+      # FORECAST
+      # =====================================================
+      tabItem(
+        tabName = "forecast",
+
+        fluidRow(
+
+          box(
+            width = 8,
+            title = "Forecast Harga Emas 30 Hari",
+            status = "danger",
+            solidHeader = TRUE,
+
+            withSpinner(
+              plotlyOutput(
+                "forecastPlot",
+                height = 500
+              )
+            )
+          ),
+
+          box(
+            width = 4,
+            title = "Tabel Forecast",
+            status = "success",
+            solidHeader = TRUE,
+
+            DTOutput("forecastTable")
+          )
+        )
+      ),
+
+      # =====================================================
+      # ANALISIS ARIMA
+      # =====================================================
+      tabItem(
+        tabName = "arima",
+
+        fluidRow(
+
+          valueBoxOutput("mae", width = 4),
+          valueBoxOutput("rmse", width = 4),
+          valueBoxOutput("mape", width = 4)
+        ),
+
+        fluidRow(
+
+          box(
+            width = 6,
+            title = "ACF Plot",
+            status = "primary",
+            solidHeader = TRUE,
+
+            plotOutput("acfPlot")
+          ),
+
+          box(
+            width = 6,
+            title = "PACF Plot",
+            status = "warning",
+            solidHeader = TRUE,
+
+            plotOutput("pacfPlot")
+          )
+        ),
+
+        fluidRow(
+
+          box(
+            width = 12,
+            title = "Ringkasan Model ARIMA",
+            status = "info",
+            solidHeader = TRUE,
+
+            verbatimTextOutput("summary")
+          )
+        )
+      ),
+
+      # =====================================================
+      # DATA
+      # =====================================================
+      tabItem(
+        tabName = "data",
+
+        fluidRow(
+
+          box(
+            width = 12,
+            title = "Dataset Harga Emas",
+            status = "primary",
+            solidHeader = TRUE,
+
+            DTOutput("dataTable")
+          )
+        )
+      )
+    )
+  )
+)
+
+# =========================================================
+# 13. SERVER
+# =========================================================
+server <- function(input, output){
+
+  # =======================================================
+  # KPI
+  # =======================================================
+  output$avg <- renderValueBox({
+
+    valueBox(
+      rupiah(mean(data_emas$Harga)),
+      "Rata-rata Harga",
+      icon = icon("coins"),
+      color = "yellow"
+    )
+  })
+
+  output$max <- renderValueBox({
+
+    valueBox(
+      rupiah(max(data_emas$Harga)),
+      "Harga Tertinggi",
+      icon = icon("arrow-up"),
+      color = "green"
+    )
+  })
+
+  output$min <- renderValueBox({
+
+    valueBox(
+      rupiah(min(data_emas$Harga)),
+      "Harga Terendah",
+      icon = icon("arrow-down"),
+      color = "red"
+    )
+  })
+
+  output$vol <- renderValueBox({
+
+    valueBox(
+      round(sd(data_emas$Harga),2),
+      "Volatilitas",
+      icon = icon("chart-bar"),
+      color = "purple"
+    )
+  })
+
+  # =======================================================
+  # GRAFIK TREND
+  # =======================================================
+  output$trendPlot <- renderPlotly({
+
+    p <- ggplot(
+      data_emas,
+      aes(
+        x = Tanggal,
+        y = Harga
+      )
+    ) +
+
+      geom_line(
+        color = "#FFD700",
+        linewidth = 1.3
+      ) +
+
+      geom_smooth(
+        color = "red",
+        se = FALSE
+      ) +
+
+      labs(
+        title = "Pergerakan Harga Emas",
+        x = "Tanggal",
+        y = "Harga"
+      ) +
+
+      theme_minimal()
+
+    ggplotly(p)
+  })
+
+  # =======================================================
+  # FORECAST PLOT
+  # =======================================================
+  output$forecastPlot <- renderPlotly({
+
+    data_histori <- data.frame(
+      Tanggal = data_emas$Tanggal,
+      Harga = data_emas$Harga
+    )
+
+    p <- ggplot() +
+
+      geom_line(
+        data = data_histori,
+        aes(
+          x = Tanggal,
+          y = Harga
+        ),
+        color = "blue",
+        linewidth = 1
+      ) +
+
+      geom_line(
+        data = df_forecast,
+        aes(
+          x = Tanggal,
+          y = Forecast
+        ),
+        color = "red",
+        linewidth = 1.5
+      ) +
+
+      geom_ribbon(
+        data = df_forecast,
+        aes(
+          x = Tanggal,
+          ymin = Lower95,
+          ymax = Upper95
+        ),
+        fill = "pink",
+        alpha = 0.3
+      ) +
+
+      labs(
+        title = "Forecast Harga Emas Menggunakan ARIMA",
+        x = "Tanggal",
+        y = "Harga"
+      ) +
+
+      theme_minimal()
+
+    ggplotly(p)
+  })
+
+  # =======================================================
+  # FORECAST TABLE
+  # =======================================================
+  output$forecastTable <- renderDT({
+
+    datatable(
+
+      data.frame(
+
+        Tanggal = df_forecast$Tanggal,
+
+        Forecast = round(
+          df_forecast$Forecast,0
+        ),
+
+        Lower95 = round(
+          df_forecast$Lower95,0
+        ),
+
+        Upper95 = round(
+          df_forecast$Upper95,0
+        )
+      ),
+
+      options = list(
+        pageLength = 10,
+        scrollX = TRUE
+      )
+    )
+  })
+
+  # =======================================================
+  # ACF
+  # =======================================================
+  output$acfPlot <- renderPlot({
+
+    Acf(
+      diff(ts_emas),
+      main = "ACF Differencing"
+    )
+  })
+
+  # =======================================================
+  # PACF
+  # =======================================================
+  output$pacfPlot <- renderPlot({
+
+    Pacf(
+      diff(ts_emas),
+      main = "PACF Differencing"
+    )
+  })
+
+  # =======================================================
+  # MAE
+  # =======================================================
+  output$mae <- renderValueBox({
+
+    valueBox(
+      round(MAE,2),
+      "MAE",
+      icon = icon("calculator"),
+      color = "blue"
+    )
+  })
+
+  # =======================================================
+  # RMSE
+  # =======================================================
+  output$rmse <- renderValueBox({
+
+    valueBox(
+      round(RMSE,2),
+      "RMSE",
+      icon = icon("chart-line"),
+      color = "red"
+    )
+  })
+
+  # =======================================================
+  # MAPE
+  # =======================================================
+  output$mape <- renderValueBox({
+
+    valueBox(
+      paste0(round(MAPE,2),"%"),
+      "MAPE",
+      icon = icon("percent"),
+      color = "green"
+    )
+  })
+
+  # =======================================================
+  # SUMMARY MODEL
+  # =======================================================
+  output$summary <- renderPrint({
+
+    cat(
+      "MODEL TERBAIK : ARIMA(",
+      fit_auto$arma[1], ",",
+      fit_auto$arma[6], ",",
+      fit_auto$arma[2], ")\n\n"
+    )
+
+    summary(model_final)
+  })
+
+  # =======================================================
+  # DATA TABLE
+  # =======================================================
+  output$dataTable <- renderDT({
+
+    datatable(
+      data_emas,
+      options = list(
+        pageLength = 10,
+        scrollX = TRUE
+      )
+    )
+  })
+}
+
+# =========================================================
+# 14. RUN APP
+# =========================================================
+shinyApp(ui, server)
+
+
+
+
+```
